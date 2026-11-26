@@ -1,4 +1,4 @@
-"""Podział PhiUSIIL na train/test bez wspólnych domen (seed=42)."""
+"""Podział PhiUSIIL 80/20 z równowagą klas 50/50 i bez wspólnych domen."""
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -8,6 +8,7 @@ BASE = Path(__file__).resolve().parent
 INPUT = BASE / 'data' / 'phiusiil_10000.csv'
 OUTPUT = BASE / 'split'
 SEED = 42
+TRAIN_TO_TEST_RATIO = 4
 
 def main():
     df = pd.read_csv(INPUT)
@@ -16,26 +17,42 @@ def main():
         raise ValueError(f'Brakuje kolumn: {sorted(required - set(df.columns))}')
     if df[['Domain', 'label']].isna().any().any():
         raise ValueError('W kolumnie Domain lub label są braki danych.')
+    if set(df['label']) != {0, 1}:
+        raise ValueError('Kolumna label musi zawierać obie klasy: 0 i 1.')
 
     # Normalizacja służy TYLKO do wyznaczenia grup, nie modyfikuje oryginalnych danych.
     groups = df['Domain'].astype(str).str.strip().str.lower().str.rstrip('.')
-    y = df['label']
-    overall_ratio = y.value_counts(normalize=True)
-    splitter = GroupShuffleSplit(n_splits=150, test_size=0.20, random_state=SEED)
+    labels = df['label'].to_numpy(dtype=int)
+    total_counts = np.bincount(labels, minlength=2)
+    max_test_per_label = total_counts.min() // (TRAIN_TO_TEST_RATIO + 1)
+    splitter = GroupShuffleSplit(
+        n_splits=150, test_size=1 / (TRAIN_TO_TEST_RATIO + 1), random_state=SEED
+    )
 
-    def score(pair):
-        train_idx, test_idx = pair
-        test_ratio = y.iloc[test_idx].value_counts(normalize=True)
-        class_difference = sum(abs(test_ratio.get(c, 0) - p) for c, p in overall_ratio.items())
-        size_difference = abs(len(test_idx) / len(df) - 0.20)
-        return size_difference + class_difference
+    # Wybieramy podział domen, który pozwala zachować jak najwięcej wierszy.
+    test_per_label = 0
+    for train_idx, test_idx in splitter.split(df, labels, groups):
+        test_counts = np.bincount(labels[test_idx], minlength=2)
+        train_counts = total_counts - test_counts
+        candidate_size = min(test_counts.min(), train_counts.min() // TRAIN_TO_TEST_RATIO)
+        if candidate_size > test_per_label:
+            test_per_label = candidate_size
+            best_train_idx, best_test_idx = train_idx, test_idx
+            if test_per_label == max_test_per_label:
+                break
 
-    # Wybieramy powtarzalny podział możliwie bliski 80/20 i proporcjom klas.
-    train_idx, test_idx = min(splitter.split(df, y, groups), key=score)
-    train, test = df.iloc[train_idx].copy(), df.iloc[test_idx].copy()
+    if test_per_label == 0:
+        raise ValueError('Nie znaleziono podziału 80/20 z obiema klasami w obu zbiorach.')
 
-    train_groups = set(groups.iloc[train_idx])
-    test_groups = set(groups.iloc[test_idx])
+    train = df.iloc[best_train_idx].groupby('label').sample(
+        n=int(TRAIN_TO_TEST_RATIO * test_per_label), random_state=SEED
+    ).sort_index()
+    test = df.iloc[best_test_idx].groupby('label').sample(
+        n=int(test_per_label), random_state=SEED
+    ).sort_index()
+
+    train_groups = set(groups.loc[train.index])
+    test_groups = set(groups.loc[test.index])
     overlap = train_groups & test_groups
     if overlap:
         raise AssertionError(f'BŁĄD: {len(overlap)} domen występuje w obu zbiorach!')

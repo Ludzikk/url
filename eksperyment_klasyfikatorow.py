@@ -1,4 +1,4 @@
-"""Przygotowanie cech i zapis wyników dla skryptów 06 i 07."""
+"""Przygotowanie cech i zapis wyników dla skryptów klasyfikatorów."""
 
 from importlib import import_module
 from pathlib import Path
